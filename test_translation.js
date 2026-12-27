@@ -1,0 +1,87 @@
+// Run with node --test test_translation.js
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(__dirname + '/script.js', 'utf8');
+const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+
+test('Quick Translation retains feedback and lets users continue after a failure', async () => {
+  const elements = {};
+  const document = {
+    getElementById(id) {
+      const classes = new Set(['hidden']);
+      return elements[id] ??= {
+        querySelector: () => null,
+        classList: {
+          add: name => classes.add(name),
+          remove: name => classes.delete(name),
+          toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+          contains: name => classes.has(name),
+        },
+      };
+    },
+  };
+  const ctx = vm.createContext({
+    document, travelerCurrentImage: new Blob(['image']), travelerCurrentTranslation: '',
+    travelerTranslationController: null, getTravelerTranslationUrl: () => 'https://test-123.loca.lt/traveler/translation',
+    URL, Blob, FormData, AbortController, setTimeout, clearTimeout, TypeError,
+  });
+  vm.runInContext([
+    section('function setTravelerButtonLabel', 'function blobToDataUrl'),
+    section('async function getTravelerUploadBlob', 'async function analyzeTravelerImage'),
+    section('const _originalSetTravelerTranslationLoading', '// --- 3. WIRING'),
+  ].join('\n'), ctx);
+
+  for (const [response, expected] of [
+    [new TypeError('Failed to fetch'), /Cannot reach/],
+    [new Response('Tunnel reminder'), /tunnel/],
+    [new Response('', { status: 404 }), /404/],
+    [Response.json({status: 'error', message: '429 RESOURCE_EXHAUSTED'}), /quota/],
+    [Response.json({status: 'error', message: 'API_KEY_INVALID'}), /Kaggle Secrets/],
+    [Response.json({translation: '   '}), /No translation/],
+    [Response.json({translation: 'NO_TEXT_FOUND'}), /No readable/],
+    [Response.json({translation: [{type: 'text', text: 'Su'}]}), /^Su$/],
+    [Response.json({translation: 'İçme suyu'}), /^İçme suyu$/],
+  ]) {
+    ctx.fetch = async () => {
+      if (response instanceof Error) throw response;
+      return response;
+    };
+    await ctx.translateTravelerImage();
+    const link = elements['translation-tunnel-link'];
+    if (response instanceof TypeError) {
+      assert.equal(link.href, 'https://test-123.loca.lt/health');
+      assert.equal(link.classList.contains('hidden'), false);
+    } else if (response.ok && response.headers.get('content-type') === 'application/json') {
+      assert.equal(link.classList.contains('hidden'), true);
+    }
+    assert.match(elements['traveler-translation'].textContent, expected);
+    assert.equal(elements['discover-context-btn'].classList.contains('hidden'), false);
+    assert.equal(elements['discover-context-btn'].disabled, false);
+    assert.equal(elements['apply-translation-btn'].disabled, false);
+  }
+});
+
+test('Xplore formats product facts as text and validates GTIN digits', () => {
+  function element(tag) {
+    return {
+      tag, children: [],
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren() { this.children = []; },
+    };
+  }
+  const ctx = vm.createContext({document: {createElement: element}});
+  vm.runInContext(section('function cleanXploreText', 'function getTravelerTranslationDisplayText') +
+    section('function validBarcode', 'function resetTravelerExpansion'), ctx);
+  const card = element('div');
+  ctx.renderXploreText(card, '**Pringles**\n\n* **Kalori:** 150\n* **Miktar:** 28 g\n\n<img src=x>');
+  assert.equal(card.children[0].children[0], 'Pringles');
+  assert.equal(card.children[1].tag, 'ul');
+  assert.equal(card.children[1].children.length, 2);
+  assert.equal(card.children[1].children[0].children[0].textContent, 'Kalori: ');
+  assert.equal(card.children[2].children[0], '<img src=x>');
+  for (const code of ['038000293221', '0038000293221', '3017620422003']) assert.ok(ctx.validBarcode(code));
+  for (const code of ['038000293222', '00000000', 'hello']) assert.ok(!ctx.validBarcode(code));
+});

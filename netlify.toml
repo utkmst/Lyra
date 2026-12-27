@@ -1,0 +1,18 @@
+[build]
+  command = "mkdir -p dist && cp -R assets index.html script.js manifest.json sw.js dist/"
+  publish = "dist"
+
+[[redirects]]
+  from = "/index_mobile.html"
+  to = "/"
+  status = 302
+
+[[redirects]]
+  from = "/index_mobile"
+  to = "/"
+  status = 302
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"

@@ -3,11 +3,17 @@
  * FastAPI translate endpoint integration
  */
 
-const DEFAULT_API_BASE = 'https://solid-baths-trade.loca.lt'; // Kaggle ilk açıldığında görünen adres, yedek olarak kalsın
-
 function getApiBase() {
-  const saved = localStorage.getItem('lyra_api_base');
-  return (saved && saved.trim()) ? saved.trim().replace(/\/$/, '') : DEFAULT_API_BASE;
+  return (localStorage.getItem('lyra_api_base') || '').trim().replace(/\/+$/, '');
+}
+
+function requireBackend() {
+  if (getApiBase()) return true;
+  setActiveSection('settings');
+  const input = document.getElementById('api-base-url-input');
+  input.scrollIntoView({ block: 'center' });
+  input.focus();
+  return false;
 }
 
 function setApiBase(url) {
@@ -19,6 +25,7 @@ function setApiBase(url) {
 function getApiUrl() { return `${getApiBase()}/translate`; }
 function getTravelerTranslationUrl() { return `${getApiBase()}/traveler/translation`; }
 function getTravelerAnalyzeUrl() { return `${getApiBase()}/traveler/analyze`; }
+function getTravelerExpandUrl() { return `${getApiBase()}/traveler/expand`; }
 function getTravelerHistoryUrl() { return `${getApiBase()}/traveler/history`; }
 
 const LANGUAGE_SUGGESTIONS = [
@@ -70,6 +77,7 @@ let lastEnginePayload = null;
 let travelerCurrentImage = null;  // Compressed Blob or fallback data URL
 let travelerCurrentImagePreviewUrl = '';
 let travelerCurrentTranslation = '';
+let travelerTranslationController = null;
 let travelerHistory = [];  // Cache from /traveler/history
 let mainSelectedDocument = null;
 
@@ -114,8 +122,8 @@ function clearMainDocument() {
   document.getElementById('main-clear-doc-btn')?.classList.add('hidden');
   document.getElementById('main-clear-doc-btn-mobile')?.classList.add('hidden');
 }
-const TRAVELER_IMAGE_MAX_DIMENSION = 1024;
-const TRAVELER_IMAGE_QUALITY = 0.7;
+const TRAVELER_IMAGE_MAX_DIMENSION = 1600;
+const TRAVELER_IMAGE_QUALITY = 0.86;
 
 function clearTravelerPreviewUrl() {
   if (travelerCurrentImagePreviewUrl) {
@@ -125,7 +133,12 @@ function clearTravelerPreviewUrl() {
 }
 
 function resetTravelerFlow() {
+  travelerTranslationController?.abort();
+  travelerTranslationController = null;
+  document.getElementById('image-preview-container')?.classList.remove('is-scanning');
+  resetTravelerExpansion();
   travelerCurrentTranslation = '';
+  document.getElementById('traveler-barcode').value = '';
 
   const applyBtn = document.getElementById('apply-translation-btn');
   const translationCard = document.getElementById('traveler-translation-card');
@@ -162,8 +175,41 @@ function setTravelerButtonLabel(button, label) {
   }
 }
 
+// Model output stays text, including any embedded HTML.
+function cleanXploreText(text) {
+  return text.replace(/^(?:#{1,6}\s+|>\s+)/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, (_, stars, underscores) => stars || underscores)
+    .replace(/^\s*[*+-]\s+/gm, '• ').trim();
+}
+
+function renderXploreText(container, text) {
+  container.replaceChildren();
+  let list;
+  for (const raw of cleanXploreText(text).split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const bullet = line.startsWith('• ');
+    if (bullet && !list) {
+      list = document.createElement('ul');
+      list.className = 'list-disc pl-5 space-y-2';
+      container.append(list);
+    }
+    if (!bullet) list = null;
+    const row = document.createElement(bullet ? 'li' : 'p');
+    const value = bullet ? line.slice(2) : line;
+    const label = bullet && value.match(/^[^:]{1,42}:\s+/);
+    if (label) {
+      const strong = document.createElement('strong');
+      strong.textContent = label[0];
+      row.append(strong);
+    }
+    row.append(value.slice(label ? label[0].length : 0), '\n');
+    (list || container).append(row);
+  }
+}
+
 function getTravelerTranslationDisplayText() {
-  if (!travelerCurrentTranslation) return '';
+  if (!travelerCurrentTranslation) return 'Quick Translation failed. Retry or use Discover Context.';
   if (travelerCurrentTranslation === 'NO_TEXT_FOUND') {
     return 'No readable text found. Use Discover Context to identify the scene.';
   }
@@ -635,6 +681,7 @@ function renderOutput(text, { isPlaceholder = false } = {}) {
 }
 
 async function synthesize() {
+  if (!requireBackend()) return;
   const text = getFieldValue('source-text', 'source-text-mobile');
   const language = getFieldValue('target-language', 'target-language-mobile') || DEFAULT_LANGUAGE;
   const style = getFieldValue('persona', 'persona-mobile') || DEFAULT_PERSONA;
@@ -1260,7 +1307,24 @@ async function getTravelerUploadBlob() {
   return null;
 }
 
-function setTravelerTranslationLoading(isLoading) {
+function tunnelHealthUrl(base) {
+  try {
+    const url = new URL(base);
+    if (url.protocol === 'https:' && /^[a-z0-9-]+\.loca\.lt$/.test(url.hostname) &&
+        !url.port && !url.username && !url.password) return url.origin + '/health';
+  } catch { /* Invalid API address. */ }
+  return '';
+}
+
+function updateTunnelLink(id, base) {
+  const link = document.getElementById(id);
+  const href = tunnelHealthUrl(base);
+  link.classList.toggle('hidden', !href);
+  if (href) link.href = href;
+  return Boolean(href);
+}
+
+function setTravelerTranslationLoading(isLoading, failure) {
   const applyBtn = document.getElementById('apply-translation-btn');
   const translationCard = document.getElementById('traveler-translation-card');
   const translationText = document.getElementById('traveler-translation');
@@ -1268,14 +1332,14 @@ function setTravelerTranslationLoading(isLoading) {
 
   if (translationCard) translationCard.classList.remove('hidden');
   if (translationText) {
-    translationText.textContent = isLoading ? 'Translating...' : getTravelerTranslationDisplayText();
+    translationText.textContent = isLoading ? 'Translating...' : failure || getTravelerTranslationDisplayText();
   }
   if (applyBtn) {
     applyBtn.disabled = isLoading;
     setTravelerButtonLabel(applyBtn, isLoading ? 'Translating...' : 'Apply Quick Translation');
   }
   if (discoverBtn) {
-    discoverBtn.classList.toggle('hidden', isLoading || !travelerCurrentTranslation);
+    discoverBtn.classList.toggle('hidden', isLoading);
     discoverBtn.disabled = isLoading;
     setTravelerButtonLabel(discoverBtn, 'Discover Context');
   }
@@ -1285,74 +1349,92 @@ async function translateTravelerImage() {
   const blob = await getTravelerUploadBlob();
   if (!blob) return;
 
-  const language = document.getElementById('traveler-language').value || 'English';
+  const language = document.getElementById('traveler-language').value?.trim() || 'English';
   const mode = document.getElementById('traveler-mode').value || 'object';
 
+  travelerTranslationController?.abort();
+  const controller = new AbortController();
+  travelerTranslationController = controller;
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  travelerCurrentTranslation = '';
+  let failure;
+  const endpoint = getTravelerTranslationUrl();
+  updateTunnelLink('translation-tunnel-link', '');
   setTravelerTranslationLoading(true);
 
   try {
+    const blob = await getTravelerUploadBlob();
+    if (!blob) throw new Error('Choose a photo and try again.');
     const formData = new FormData();
     formData.append('image', blob, 'photo.jpg');
     formData.append('target_language', language);
     formData.append('mode', mode);
 
-    console.log('[Lyra Traveler] Sending translation request to:', getTravelerTranslationUrl())
-    console.log('[Lyra Traveler] Translation request:', { language, mode, imageSize: blob?.size });
-
-    const response = await fetch(getTravelerTranslationUrl(), {
+    const response = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        'Bypass-Tunnel-Reminder': 'true'
-      },
+      headers: { 'Bypass-Tunnel-Reminder': 'true' },
       body: formData,
+      signal: controller.signal,
     });
-
-    const contentType = response.headers.get('content-type');
-    if (!contentType || !contentType.includes('application/json')) {
-      const text = await response.text();
-      throw new Error(`Backend error (HTTP ${response.status}): ${text.substring(0, 100)}`);
+    if (response.status === 404) {
+      throw new Error('Translation route missing (404). Check the API Base URL and run the Xplore notebook.');
     }
-
+    if (!response.headers.get('content-type')?.includes('application/json')) {
+      updateTunnelLink('translation-tunnel-link', endpoint);
+      throw new Error(`Unexpected server response (HTTP ${response.status}). Check the Kaggle tunnel and API Base URL in Settings.`);
+    }
     const data = await response.json();
-
-    if (!response.ok || data.status === 'error') {
-      throw new Error(data.message || 'Translation failed');
+    if (!response.ok || data?.status === 'error') {
+      const reason = String(data?.message || data?.detail || '');
+      if (response.status === 429 || /429|quota|resource_exhausted/i.test(reason)) {
+        throw new Error('Gemini quota or rate limit reached. Check your quota or retry later.');
+      }
+      if (/API_KEY_INVALID|API key not valid|permission_denied|unauthenticated/i.test(reason)) {
+        throw new Error('Gemini access failed. Check GEMINI_API_KEY in Kaggle Secrets.');
+      }
+      if (/model.*(not found|not supported|unavailable)/i.test(reason)) {
+        throw new Error('Gemini model unavailable. Check the model configured in Kaggle.');
+      }
+      const code = response.ok ? '' : ` (HTTP ${response.status})`;
+      throw new Error(`Translation failed${code}. Check the Kaggle translation response or retry.`);
     }
-
-    travelerCurrentTranslation = data.translation || 'NO_TEXT_FOUND';
-    const translationText = document.getElementById('traveler-translation');
-    if (translationText) {
-      translationText.textContent = getTravelerTranslationDisplayText();
+    if (travelerTranslationController !== controller) return;
+    if (typeof data?.translation === 'string') {
+      travelerCurrentTranslation = data.translation.trim();
+    } else if (Array.isArray(data?.translation)) {
+      travelerCurrentTranslation = data.translation.map(part =>
+        typeof part === 'string' ? part : part?.type === 'text' ? part.text : ''
+      ).join('\n').trim();
     }
-
-    const discoverBtn = document.getElementById('discover-context-btn');
-    if (discoverBtn) {
-      discoverBtn.classList.remove('hidden');
-      discoverBtn.disabled = false;
+    travelerCurrentTranslation = cleanXploreText(travelerCurrentTranslation);
+    if (!travelerCurrentTranslation) {
+      failure = 'No translation returned. Try a closer photo or use Discover Context.';
     }
   } catch (error) {
-    console.error('[Lyra Traveler] Translation failed:', error);
-    travelerCurrentTranslation = '';
-
-    const translationText = document.getElementById('traveler-translation');
-    if (translationText) {
-      translationText.textContent = 'Translation failed. Try another photo.';
-    }
-
-    const discoverBtn = document.getElementById('discover-context-btn');
-    if (discoverBtn) {
-      discoverBtn.classList.add('hidden');
-      discoverBtn.disabled = true;
+    if (travelerTranslationController !== controller) return;
+    if (controller.signal.aborted) {
+      failure = 'Translation timed out. Check that Kaggle is running and retry.';
+    } else if (error instanceof TypeError) {
+      failure = updateTunnelLink('translation-tunnel-link', endpoint)
+        ? 'Cannot reach the backend. Open the link below. If prompted, enter the IP shown on that page and click Continue. Then retry Quick Translation.'
+        : 'Cannot reach the backend. Check the API Base URL in Settings.';
+    } else {
+      failure = error.message || 'Translation failed. Please retry.';
     }
   } finally {
-    setTravelerTranslationLoading(false);
+    clearTimeout(timeout);
+    if (travelerTranslationController === controller) {
+      travelerTranslationController = null;
+      setTravelerTranslationLoading(false, failure);
+    }
   }
 }
 
 async function analyzeTravelerImage() {
+  const analyzedImage = travelerCurrentImage;
   if (!travelerCurrentImage) return;
 
-  const language = document.getElementById('traveler-language').value || 'English';
+  const language = document.getElementById('traveler-language').value?.trim() || 'English';
   const mode = document.getElementById('traveler-mode').value || 'object';
   const analyzeBtn = document.getElementById('discover-context-btn');
 
@@ -1410,8 +1492,13 @@ async function analyzeTravelerImage() {
       throw new Error(data.message || 'Analysis failed');
     }
 
-    // Display results
+    if (analyzedImage !== travelerCurrentImage ||
+        mode !== document.getElementById('traveler-mode').value ||
+        language !== (document.getElementById('traveler-language').value.trim() || 'English')) return;
+    if (typeof data.explanation !== 'string' || !data.explanation.trim()) throw new Error('Empty analysis');
     displayTravelerResults(data);
+    configureBarcodePanel(mode, language);
+    travelerAnalysisContext = { language, mode, explanation: typeof data.explanation === 'string' ? data.explanation : '' };
     await loadTravelerHistory();
   } catch (error) {
     console.error('[Lyra Traveler] Analysis failed:', error);
@@ -1422,23 +1509,10 @@ async function analyzeTravelerImage() {
   }
 }
 
-function displayTravelerTranslation(data) {
-  const translationCard = document.getElementById('traveler-translation-card');
-  const translationText = document.getElementById('traveler-translation');
-  const discoverBtn = document.getElementById('discover-context-btn');
-
-  if (translationCard) translationCard.classList.remove('hidden');
-  if (translationText) {
-    travelerCurrentTranslation = data.translation || 'NO_TEXT_FOUND';
-    translationText.textContent = getTravelerTranslationDisplayText();
-  }
-  if (discoverBtn) {
-    discoverBtn.classList.remove('hidden');
-    discoverBtn.disabled = false;
-  }
-}
-
 function displayTravelerResults(data) {
+  resetTravelerExpansion();
+  const expandButton = document.getElementById('expand-traveler-btn');
+  if (expandButton) expandButton.disabled = !travelerCurrentImage;
   const resultsDiv = document.getElementById('traveler-results');
   const explanationDiv = document.getElementById('traveler-explanation');
   const safetyBanner = document.getElementById('safety-flag-banner');
@@ -1455,7 +1529,7 @@ function displayTravelerResults(data) {
 
   // Display explanation
   if (explanationDiv) {
-    explanationDiv.textContent = data.explanation;
+    renderXploreText(explanationDiv, data.explanation);
   }
 
   // Handle safety flag (be defensive if backend didn't include the field)
@@ -1494,6 +1568,7 @@ function displayTravelerResults(data) {
 }
 
 async function loadTravelerHistory() {
+  if (!getApiBase()) return;
   try {
     const response = await fetch(getTravelerHistoryUrl(), {
       headers: {
@@ -1611,7 +1686,7 @@ document.addEventListener('DOMContentLoaded', () => {
     resetTravelerFlow();
   });
 
-  document.getElementById('apply-translation-btn')?.addEventListener('click', translateTravelerImage);
+  document.getElementById('apply-translation-btn')?.addEventListener('click', () => requireBackend() && translateTravelerImage());
   document.getElementById('discover-context-btn')?.addEventListener('click', analyzeTravelerImage);
 
   // Mobile mic button placeholder
@@ -1710,13 +1785,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (apiUrlInput) {
     apiUrlInput.value = getApiBase();
+    updateTunnelLink('settings-tunnel-link', apiUrlInput.value);
+    apiUrlInput.addEventListener('input', () => updateTunnelLink('settings-tunnel-link', ''));
   }
 
   if (apiUrlSaveBtn) {
     apiUrlSaveBtn.addEventListener('click', () => {
       const value = apiUrlInput.value.trim();
-      if (!value) return;
+      if (!/^https:\/\/[^/?#\s]+\/?$/i.test(value) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(value)) {
+        apiUrlStatus.textContent = 'Enter the HTTPS base URL without /health or other paths.';
+        apiUrlStatus.classList.remove('hidden');
+        return;
+      }
       setApiBase(value);
+      updateTunnelLink('settings-tunnel-link', value);
+      updateTunnelLink('translation-tunnel-link', '');
       if (apiUrlStatus) {
         apiUrlStatus.textContent = 'Kaydedildi ✓';
         apiUrlStatus.classList.remove('hidden');
@@ -1789,6 +1872,7 @@ function captureCameraFrame() {
     img.classList.remove('hidden');
     
     // Pass into your existing Traveler state variables
+    resetTravelerFlow();
     travelerCurrentImage = blob;
     clearTravelerPreviewUrl();
     travelerCurrentImagePreviewUrl = URL.createObjectURL(blob);
@@ -1809,7 +1893,7 @@ function captureCameraFrame() {
 const _originalSetActiveSection = setActiveSection;
 setActiveSection = function(section) {
   _originalSetActiveSection(section);
-  if (section === 'traveler') {
+  if (section === 'traveler' && !travelerCurrentImage && !activeStream) {
     startLiveCamera();
   } else {
     stopLiveCamera();
@@ -1828,8 +1912,8 @@ handleImageSelect = async function(file) {
 
 // Trigger Scanner Animation & Overlay Reveal automatically
 const _originalSetTravelerTranslationLoading = setTravelerTranslationLoading;
-setTravelerTranslationLoading = function(isLoading) {
-  _originalSetTravelerTranslationLoading(isLoading);
+setTravelerTranslationLoading = function(isLoading, failure) {
+  _originalSetTravelerTranslationLoading(isLoading, failure);
   
   const container = document.getElementById('image-preview-container');
   const overlay = document.getElementById('result-overlay');
@@ -1842,7 +1926,7 @@ setTravelerTranslationLoading = function(isLoading) {
     container?.classList.remove('is-scanning');
     
     // Show glassmorphism result directly over the image
-    if (travelerCurrentTranslation && travelerCurrentTranslation !== 'NO_TEXT_FOUND') {
+    if (travelerCurrentTranslation && travelerCurrentTranslation.length <= 140 && travelerCurrentTranslation !== 'NO_TEXT_FOUND') {
       overlay?.classList.remove('hidden');
       if (overlayText) overlayText.textContent = travelerCurrentTranslation;
     }
@@ -1851,8 +1935,6 @@ setTravelerTranslationLoading = function(isLoading) {
 
 // --- 3. WIRING UP BUTTONS ---
 
-document.addEventListener('DOMContentLoaded', () => {
-  
   // Restart the camera feed if they hit "Clear"
   document.getElementById('clear-image-btn')?.addEventListener('click', () => {
     document.getElementById('result-overlay')?.classList.add('hidden');
@@ -1906,7 +1988,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const handleCaptureBtnClick = (e) => {
     if (activeStream) {
       e.preventDefault(); 
-      e.stopPropagation(); // Stops the file input click from firing
+      e.stopImmediatePropagation(); // Prevent a second native camera dialog.
       captureCameraFrame();
     }
   };
@@ -1915,4 +1997,175 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('camera-capture-btn')?.addEventListener('click', handleCaptureBtnClick, true);
   document.getElementById('camera-capture-btn-mobile')?.addEventListener('click', handleCaptureBtnClick, true);
 });
+
+
+// Optional deeper research, using the same Kaggle backend as quick analysis.
+let travelerExpansionController = null;
+let travelerAnalysisContext = null;
+
+function isTurkish(language) {
+  return /^(tr(?:-tr)?|turkish|türkçe|turkce)$/i.test(language.trim());
+}
+
+function configureBarcodePanel(mode, language) {
+  const tr = isTurkish(language);
+  const supported = mode === 'product' || mode === 'object';
+  document.getElementById('barcode-panel').classList.toggle('hidden', !supported);
+  document.getElementById('barcode-label').textContent = tr ? 'Ürün barkodu' : 'Product barcode';
+  document.getElementById('barcode-hint').textContent = tr
+    ? 'Fotoğraftan otomatik tarama için boş bırakın veya barkod numarasını girin.'
+    : 'Leave blank to scan the photo automatically, or enter the barcode digits.';
+  document.getElementById('expand-traveler-btn').textContent = tr ? 'Ayrıntıları incele' : 'Explore Further';
+}
+
+function validBarcode(code) {
+  return /^(?:[0-9]{8}|[0-9]{12,14})$/.test(code) && !/^0+$/.test(code) &&
+    [...code].reverse().reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 3 : 1), 0) % 10 === 0;
+}
+
+function resetTravelerExpansion() {
+  travelerExpansionController?.abort();
+  travelerExpansionController = null;
+  travelerAnalysisContext = null;
+  document.getElementById('traveler-expanded-card')?.classList.add('hidden');
+  const text = document.getElementById('traveler-expanded-explanation');
+  if (text) text.textContent = '';
+  const sources = document.getElementById('traveler-expanded-sources');
+  if (sources) sources.replaceChildren();
+  const status = document.getElementById('traveler-expand-status');
+  if (status) status.textContent = '';
+  const button = document.getElementById('expand-traveler-btn');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Explore Further';
+  }
+}
+
+async function expandTravelerImage() {
+  const button = document.getElementById('expand-traveler-btn');
+  const status = document.getElementById('traveler-expand-status');
+  if (!button || button.disabled || !travelerCurrentImage) return;
+  const context = travelerAnalysisContext;
+  if (!context) return;
+  const tr = isTurkish(context.language);
+  const field = document.getElementById('traveler-barcode');
+  const code = ['product', 'object'].includes(context.mode) ? field.value.replace(/[\s-]/g, '') : '';
+  if (code && !validBarcode(code)) {
+    status.textContent = tr ? 'Barkodu kontrol edin. Kontrol basamağı dahil 8, 12, 13 veya 14 rakam girin.'
+      : 'Check the barcode. Enter 8, 12, 13 or 14 digits including the check digit.';
+    field.focus();
+    return;
+  }
+  const controller = new AbortController();
+  travelerExpansionController?.abort();
+  travelerExpansionController = controller;
+  button.disabled = true;
+  document.getElementById('traveler-expanded-card').classList.add('hidden');
+  button.textContent = tr ? 'İnceleniyor…' : 'Exploring…';
+  status.textContent = tr ? 'Görsel ve varsa ürün kaydı inceleniyor…' : 'Taking a closer look and checking product information when available…';
+  const timeout = setTimeout(() => controller.abort(), 100000);
+  try {
+    const blob = await getTravelerUploadBlob();
+    if (controller.signal.aborted) throw controller.signal.reason;
+    if (!blob || blob.size > 5 * 1024 * 1024) {
+      throw new Error('Please choose an image smaller than 5 MB.');
+    }
+
+    const form = new FormData();
+    const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[blob.type];
+    if (!extension) throw new Error('Please choose a JPEG, PNG or WebP image.');
+    form.append('image', blob, `photo.${extension}`);
+    form.append('target_language', context.language);
+    form.append('mode', context.mode);
+    if (code) form.append('barcode', code);
+    form.append('initial_analysis', context.explanation.slice(0, 2000));
+    const response = await fetch(getTravelerExpandUrl(), {
+      method: 'POST', headers: { 'Bypass-Tunnel-Reminder': 'true' },
+      body: form, signal: controller.signal,
+    });
+    if (response.status === 404) {
+      throw new Error('Explore Further is not active on your backend yet. Start the updated Kaggle backend and check the API URL in Settings.');
+    }
+    if (!(response.headers.get('content-type') || '').includes('application/json')) {
+      throw new Error('Cannot reach the backend. Check that Kaggle and the tunnel are running, and update the API URL in Settings.');
+    }
+    const data = await response.json();
+    if (!response.ok || data.status !== 'success') {
+      const detail = typeof data.detail === 'string' ? data.detail : data.message;
+      throw new Error(detail || 'Expanded analysis could not be completed. Please try again.');
+    }
+    if (typeof data.explanation !== 'string' || !data.explanation.trim()) {
+      throw new Error('No expanded explanation was returned. Please try again.');
+    }
+    if (travelerExpansionController !== controller) return;
+    if (code && (data.barcode_method !== 'manual' || data.barcodes?.[0] !== code)) {
+      throw new Error(tr ? 'Elle giriş için güncel Kaggle defterini çalıştırın.' : 'Run the updated Kaggle notebook to use manual barcodes.');
+    }
+    renderXploreText(document.getElementById('traveler-expanded-explanation'), data.explanation);
+    const list = document.getElementById('traveler-expanded-sources');
+    list.replaceChildren();
+    const seen = new Set();
+    for (const source of Array.isArray(data.sources) ? data.sources.slice(0, 3) : []) {
+      if (typeof source !== 'string' ||
+          !/^https:\/\/world\.openfoodfacts\.org\/product\/(?:[0-9]{8}|[0-9]{12,14})$/.test(source) ||
+          seen.has(source)) continue;
+      seen.add(source);
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = source;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'underline text-primary';
+      link.textContent = `Open Food Facts · ${source.split('/').pop()}`;
+      item.append(link);
+      list.append(item);
+    }
+    document.getElementById('traveler-expanded-card').classList.remove('hidden');
+    const prefix = data.barcode_method === 'scan' ? (tr ? 'Fotoğraftan okundu' : 'Scanned') :
+      data.barcode_method === 'manual' ? (tr ? 'Elle girildi' : 'Entered') : '';
+    const messages = {
+      found: tr ? 'Ürün verileri Open Food Facts katkıcılarından alınmıştır (ODbL).' : 'Product data from Open Food Facts contributors (ODbL).',
+      unavailable: tr ? 'Open Food Facts şu anda erişilemiyor.' : 'Open Food Facts was unavailable.',
+      not_found: tr ? 'Open Food Facts üzerinde eşleşen ürün bulunamadı.' : 'No matching product was found in Open Food Facts.',
+      multiple: tr ? 'Birden fazla barkod bulundu. Birini elle girin.' : 'Multiple barcodes detected. Enter one manually.',
+      none: tr ? 'Açıklama görsele dayanıyor. Harici ürün kaydı alınmadı.' : 'Based on the photo. No external product record retrieved.',
+    };
+    const key = seen.size ? 'found' : data.barcode_method === 'multiple' ? 'multiple' :
+      ['unavailable', 'not_found'].includes(data.lookup_status) ? data.lookup_status : 'none';
+    status.textContent = (prefix ? prefix + ' · ' + data.barcodes[0] + ' — ' : '') + messages[key];
+    button.textContent = tr ? 'Tekrar incele' : 'Explore Again';
+  } catch (error) {
+    if (travelerExpansionController !== controller) return;
+    status.textContent = error.name === 'AbortError' ?
+      'This is taking too long. Please try again.' : error.message;
+    button.textContent = 'Try Again';
+  } finally {
+    clearTimeout(timeout);
+    if (travelerExpansionController === controller) {
+      travelerExpansionController = null;
+      button.disabled = false;
+    }
+  }
+}
+
+document.getElementById('expand-traveler-btn')?.addEventListener('click', expandTravelerImage);
+
+document.getElementById('traveler-barcode').addEventListener('input', () => {
+  const context = travelerAnalysisContext;
+  if (!context) return;
+  resetTravelerExpansion();
+  travelerAnalysisContext = context;
+  configureBarcodePanel(context.mode, context.language);
+  document.getElementById('expand-traveler-btn').disabled = false;
 });
+
+for (const id of ['traveler-language', 'traveler-mode']) {
+  document.getElementById(id).addEventListener('input', () => {
+    if (!travelerCurrentImage) return;
+    resetTravelerFlow();
+    const apply = document.getElementById('apply-translation-btn');
+    apply.classList.remove('hidden');
+    apply.disabled = false;
+    document.getElementById('result-overlay')?.classList.add('hidden');
+  });
+}

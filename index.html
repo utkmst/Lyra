@@ -494,6 +494,14 @@
             100% { top: 100%; }
         }
         @media (max-width: 767px) {
+            #mobile-bottom-nav { z-index: 60; }
+            #api-base-url-input, #section-traveler input, #traveler-mode {
+                min-width: 0;
+                font-size: 16px;
+            }
+            #section-traveler .bento-card { padding: 1rem; }
+            #section-traveler { overflow-wrap: anywhere; }
+            #upload-image-btn, #camera-capture-btn-mobile { padding-inline: .5rem; }
             #main-canvas {
                 padding-bottom: 180px !important;
             }
@@ -542,7 +550,7 @@
                     <span data-i18n="nav.engine">Engine</span>
                 </button>
                 <button class="nav-item text-outline font-label-md text-label-md hover:text-on-surface transition-all duration-300" data-section="traveler" type="button">
-                    <span>Traveler</span>
+                    <span>Xplore</span>
                 </button>
             </div>
         </div>
@@ -702,11 +710,12 @@
                 <p class="font-body-md text-outline text-sm" data-i18n="settings.APIdesc">The localtunnel address changes every time your Kaggle notebook restarts — paste the new address here.</p>
                 <div class="flex gap-3 mt-2">
                     <input type="text" id="api-base-url-input" placeholder="https://xxxx-xxxx.loca.lt" class="pill-input flex-1 py-2 px-4 font-body-md" autocomplete="off">
-                    <button id="api-base-url-save-btn" type="button" class="px-5 py-2 rounded-full bg-primary-container text-white font-label-md text-label-md font-bold hover:bg-[#124af0] transition-colors" data-i18n="APISave">
+                    <button id="api-base-url-save-btn" type="button" class="px-5 py-2 rounded-full bg-primary-container text-white font-label-md text-label-md font-bold hover:bg-[#124af0] transition-colors" data-i18n="settings.APISave">
                         Save
                     </button>
                 </div>
                 <p id="api-base-url-status" class="hidden text-sm text-primary">Kaydedildi ✓</p>
+                    <a id="settings-tunnel-link" class="hidden text-sm text-primary underline" target="_blank" rel="noopener noreferrer">Verify LocalTunnel in this browser</a>
             </div>
                 <div class="bento-card p-6 space-y-4">
                     <h3 class="font-headline-md text-headline-md text-on-surface" data-i18n="settings.themeTitle">Theme</h3>
@@ -835,7 +844,7 @@
         <section class="app-section hidden" id="section-traveler" aria-labelledby="section-traveler-title">
             <div class="space-y-8 max-w-2xl">
                 <div>
-                    <h2 class="font-headline-lg text-headline-lg text-on-surface" id="section-traveler-title">Traveler Mode</h2>
+                    <h2 class="font-headline-lg text-headline-lg text-on-surface" id="section-traveler-title">Xplore</h2>
                     <p class="font-body-md text-outline mt-1">Snap a photo of a menu, sign, or object. Get instant explanations in your target language.</p>
                 </div>
 
@@ -917,7 +926,8 @@
                         </div>
                         <span class="material-symbols-outlined text-[20px] text-primary">translate</span>
                     </div>
-                    <p class="font-headline-md text-headline-md text-on-surface leading-relaxed" id="traveler-translation"></p>
+                    <p class="font-headline-md text-headline-md text-on-surface leading-relaxed" id="traveler-translation" role="status" aria-live="polite"></p>
+                    <a id="translation-tunnel-link" class="hidden text-sm text-primary underline" target="_blank" rel="noopener noreferrer">Verify LocalTunnel in this browser</a>
                 </div>
 
                 <!-- Discover Context Button -->
@@ -942,7 +952,20 @@
                     <!-- Explanation -->
                     <div class="bento-card p-6">
                         <h4 class="font-label-md text-label-md text-outline uppercase tracking-[0.22em] mb-3">Explanation</h4>
-                        <p class="font-headline-lg text-headline-lg text-on-surface leading-relaxed" id="traveler-explanation"></p>
+                        <div class="font-body-md text-on-surface leading-relaxed space-y-3 break-words" id="traveler-explanation"></div>
+                    </div>
+
+                    <div id="barcode-panel" class="hidden bento-card p-5 space-y-2">
+                        <label for="traveler-barcode" class="block font-label-md text-on-surface" id="barcode-label">Product barcode</label>
+                        <input id="traveler-barcode" inputmode="numeric" autocomplete="off" type="text" class="pill-input w-full font-body-md" placeholder="038000293221" aria-describedby="barcode-hint">
+                        <p id="barcode-hint" class="text-sm text-outline"></p>
+                    </div>
+                    <button id="expand-traveler-btn" type="button" disabled class="w-full py-3 px-4 rounded-xl bg-primary-container text-white font-label-md hover:bg-[#124af0] transition-colors disabled:opacity-60">Explore Further</button>
+                    <p id="traveler-expand-status" role="status" aria-live="polite" class="font-body-md text-outline text-sm"></p>
+                    <div id="traveler-expanded-card" class="hidden bento-card p-6 space-y-4">
+                        <h4 class="font-label-md text-label-md text-outline uppercase tracking-[0.22em]">Expanded Context</h4>
+                        <div id="traveler-expanded-explanation" class="font-body-md text-on-surface leading-relaxed space-y-3 break-words"></div>
+                        <ul id="traveler-expanded-sources" class="space-y-2 text-sm" aria-label="Sources"></ul>
                     </div>
 
                     <!-- TTS Playback -->
@@ -951,7 +974,7 @@
                             <span class="material-symbols-outlined">volume_up</span>
                             <span>Play Audio</span>
                         </button>
-                        <audio id="traveler-audio" class="hidden" />
+                        <audio id="traveler-audio" class="hidden"></audio>
                     </div>
 
                     <!-- Save to History -->
@@ -996,7 +1019,7 @@
     </div>
 
     <!-- ========== MOBILE BOTTOM NAV ========== -->
-    <nav class="md:hidden fixed left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-sm z-30 flex justify-around items-center h-14 px-4 rounded-full border border-white/10 bg-surface-container/55 backdrop-blur-2xl bottom-4 transition-all duration-300 relative overflow-hidden shadow-[0_10px_30px_rgba(0,0,0,0.25)]" id="mobile-bottom-nav">
+    <nav class="md:hidden fixed left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-sm z-30 flex justify-around items-center h-14 px-4 rounded-full border border-white/10 bg-surface-container/55 backdrop-blur-2xl bottom-4 transition-all duration-300 overflow-hidden shadow-[0_10px_30px_rgba(0,0,0,0.25)]" id="mobile-bottom-nav">
         <div aria-hidden="true" class="mobile-nav-indicator" id="mobile-nav-indicator"></div>
         <button class="mobile-nav-item relative z-10 flex flex-col items-center gap-0.5 text-primary p-2 transition-all" data-section="translate" type="button">
             <span class="material-symbols-outlined text-[22px]" style="font-variation-settings: 'FILL' 1;">translate</span>
@@ -1008,7 +1031,7 @@
         </button>
         <button class="mobile-nav-item relative z-10 flex flex-col items-center gap-0.5 text-outline p-2 transition-all" data-section="traveler" type="button">
             <span class="material-symbols-outlined text-[22px]">photo_camera</span>
-            <span class="text-[10px] font-medium tracking-wide">Traveler</span>
+            <span class="text-[10px] font-medium tracking-wide">Xplore</span>
         </button>
         <button class="mobile-nav-item relative z-10 flex flex-col items-center gap-0.5 text-outline p-2 transition-all" data-section="settings" type="button">
             <span class="material-symbols-outlined text-[22px]">settings</span>

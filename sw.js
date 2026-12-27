@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lyra-cache-v3';
+const CACHE_NAME = 'lyra-cache-v9';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -18,7 +18,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys.filter((key) => key.startsWith('lyra-cache-') && key !== CACHE_NAME).map((key) => caches.delete(key))
       )
     )
   );
@@ -28,28 +28,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
-  // API isteklerini (backend'e giden fetch'ler) cache'leme, direkt ağdan geçir
-  if (request.url.includes('loca.lt')) {
-    return;
-  }
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin ||
+      request.headers.has('range') || !PRECACHE_URLS.some(path =>
+        new URL(path, self.registration.scope).pathname === url.pathname)) return;
 
-  // Sadece GET isteklerini cache'le
-  if (request.method !== 'GET') return;
-
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-
-      return fetch(request)
-        .then((response) => {
-          if (!response || response.status !== 200 || response.type !== 'basic') {
-            return response;
-          }
-          const responseClone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
-          return response;
-        })
-        .catch(() => caches.match('./index.html'));
-    })
-  );
+  // Fetch current desktop and installed mobile app files on every online visit.
+  event.respondWith(fetch(request).catch(() => caches.match(request, { ignoreSearch: true })));
 });
