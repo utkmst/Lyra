@@ -26,7 +26,7 @@ test('Quick Translation retains feedback and lets users continue after a failure
   const ctx = vm.createContext({
     document, travelerCurrentImage: new Blob(['image']), travelerCurrentTranslation: '',
     travelerTranslationController: null, getTravelerTranslationUrl: () => 'https://test-123.loca.lt/traveler/translation',
-    URL, Blob, FormData, AbortController, setTimeout, clearTimeout, TypeError,
+    URL, Blob, FormData, Response, AbortController, setTimeout, clearTimeout, TypeError,
   });
   vm.runInContext([
     section('function setTravelerButtonLabel', 'function blobToDataUrl'),
@@ -96,7 +96,7 @@ test('mobile diagnosis uses a plain multipart request with no photo or custom he
     return Response.json({detail:[{loc:['body','image']}]}, {status:422});
   };
   assert.equal(await ctx.checkTranslationRoute(url), 'upload');
-  assert.equal(request.endpoint, url);
+  assert.equal(request.endpoint, url + '?probe=no-photo');
   assert.equal(request.method, 'POST');
   assert.equal(request.headers, undefined);
   assert.deepEqual([...request.body.keys()], ['target_language']);
@@ -104,4 +104,23 @@ test('mobile diagnosis uses a plain multipart request with no photo or custom he
     ctx.fetch = async () => new Response('', {status});
     assert.equal(await ctx.checkTranslationRoute(url), code);
   }
+});
+
+test('photo requests preserve binary content, language and barcode, and identify rejected fields', async () => {
+  const ctx = vm.createContext({Response});
+  vm.runInContext(section('async function sendXplorePhoto', 'async function translateTravelerImage'), ctx);
+  const form = new FormData();
+  const bytes = new Uint8Array([0, 255, 13, 10, 98]);
+  form.append('image', new Blob([bytes], {type:'image/jpeg'}), 'photo.jpg');
+  form.append('target_language', 'Türkçe');
+  form.append('barcode', '038000293221');
+  ctx.fetch = async (url, opts) => {
+    assert.equal(url, '/traveler/expand?source=photo');
+    const decoded = await new Response(opts.body, {headers:opts.headers}).formData();
+    assert.deepEqual(new Uint8Array(await decoded.get('image').arrayBuffer()), bytes);
+    assert.equal(decoded.get('target_language'), 'Türkçe');
+    assert.equal(decoded.get('barcode'), '038000293221');
+    return Response.json({detail:[{loc:['body','image']}]}, {status:422});
+  };
+  await assert.rejects(ctx.sendXplorePhoto('/traveler/expand', form), /422.*image/);
 });

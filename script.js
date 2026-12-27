@@ -1354,7 +1354,7 @@ async function checkTranslationRoute(endpoint) {
     // FastAPI rejects this before invoking Gemini. Never resend the user's photo.
     const form = new FormData();
     form.append('target_language', 'English');
-    const response = await fetch(endpoint, { method: 'POST', body: form, signal: controller.signal });
+    const response = await fetch(endpoint + '?probe=no-photo', { method: 'POST', body: form, signal: controller.signal });
     if (response.status === 422) {
       const error = await response.json();
       if (Array.isArray(error.detail) && error.detail.some(item => item.loc?.includes('image'))) return 'upload';
@@ -1366,6 +1366,26 @@ async function checkTranslationRoute(endpoint) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Materialize the complete multipart payload before sending it. Keep the
+// browser-generated boundary and avoid streaming a camera-backed File.
+async function sendXplorePhoto(endpoint, form, signal) {
+  const request = new Response(form);
+  const bytes = await request.arrayBuffer();
+  const response = await fetch(endpoint + '?source=photo', {
+    method: 'POST',
+    headers: { 'Content-Type': request.headers.get('content-type') },
+    body: bytes,
+    signal,
+  });
+  if (response.status === 422) {
+    const data = await response.json().catch(() => null);
+    const fields = Array.isArray(data?.detail) ? data.detail.map(d => d.loc?.at(-1))
+      .filter(field => ['image', 'target_language', 'mode', 'barcode'].includes(field)) : [];
+    throw new Error('Photo form rejected [422]' + (fields.length ? ' — ' + fields.join(', ') : ''));
+  }
+  return response;
 }
 
 async function translateTravelerImage() {
@@ -1392,11 +1412,7 @@ async function translateTravelerImage() {
     formData.append('target_language', language);
     formData.append('mode', mode);
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      body: formData,
-      signal: controller.signal,
-    });
+    const response = await sendXplorePhoto(endpoint, formData, controller.signal);
     if (response.status === 404) {
       throw new Error('Translation route missing (404). Check the API Base URL and run the Xplore notebook.');
     }
@@ -1486,10 +1502,7 @@ async function analyzeTravelerImage() {
     console.log('[Lyra Traveler] Sending request to:', getTravelerAnalyzeUrl());
     console.log('[Lyra Traveler] FormData:', { language, mode, imageSize: blob?.size });
 
-    const response = await fetch(getTravelerAnalyzeUrl(), {
-      method: 'POST',
-      body: formData,
-    });
+    const response = await sendXplorePhoto(getTravelerAnalyzeUrl(), formData);
 
     // Debug: log response status and content type
     console.log('[Lyra Traveler] Response status:', response.status);
@@ -1593,14 +1606,20 @@ function displayTravelerResults(data) {
   }
 }
 
+let historyUnavailableAt = null;
 async function loadTravelerHistory() {
-  if (!getApiBase()) return;
+  const base = getApiBase();
+  if (!base || historyUnavailableAt === base) return;
   try {
     const response = await fetch(getTravelerHistoryUrl(), {
       headers: {
         'Bypass-Tunnel-Reminder': 'true'
       }
     });
+    if (response.status === 404) {
+      historyUnavailableAt = base;
+      return;
+    }
     const data = await response.json();
 
     if (data.status !== 'success') return;
@@ -2107,10 +2126,7 @@ async function expandTravelerImage() {
     form.append('mode', context.mode);
     if (code) form.append('barcode', code);
     form.append('initial_analysis', context.explanation.slice(0, 2000));
-    const response = await fetch(getTravelerExpandUrl(), {
-      method: 'POST',
-      body: form, signal: controller.signal,
-    });
+    const response = await sendXplorePhoto(getTravelerExpandUrl(), form, controller.signal);
     if (response.status === 404) {
       throw new Error('Explore Further is not active on your backend yet. Start the updated Kaggle backend and check the API URL in Settings.');
     }

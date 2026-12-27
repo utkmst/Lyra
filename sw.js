@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lyra-cache-v10';
+const CACHE_NAME = 'lyra-cache-v11';
 const PRECACHE_URLS = [
   './',
   './index.html',
