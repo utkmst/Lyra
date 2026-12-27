@@ -1345,6 +1345,29 @@ function setTravelerTranslationLoading(isLoading, failure) {
   }
 }
 
+// Keep photo uploads as ordinary multipart POSTs. Custom headers trigger a
+// separate cross-origin OPTIONS request, which a tunnel may reject.
+async function checkTranslationRoute(endpoint) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    // FastAPI rejects this before invoking Gemini. Never resend the user's photo.
+    const form = new FormData();
+    form.append('target_language', 'English');
+    const response = await fetch(endpoint, { method: 'POST', body: form, signal: controller.signal });
+    if (response.status === 422) {
+      const error = await response.json();
+      if (Array.isArray(error.detail) && error.detail.some(item => item.loc?.includes('image'))) return 'upload';
+    }
+    if (response.status === 404) return 'route';
+    return 'HTTP ' + response.status;
+  } catch {
+    return controller.signal.aborted ? 'TIMEOUT' : 'NETWORK';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function translateTravelerImage() {
   const blob = await getTravelerUploadBlob();
   if (!blob) return;
@@ -1363,8 +1386,7 @@ async function translateTravelerImage() {
   setTravelerTranslationLoading(true);
 
   try {
-    const blob = await getTravelerUploadBlob();
-    if (!blob) throw new Error('Choose a photo and try again.');
+    if (blob.size > 5 * 1024 * 1024) throw new Error('Choose a photo smaller than 5 MB.');
     const formData = new FormData();
     formData.append('image', blob, 'photo.jpg');
     formData.append('target_language', language);
@@ -1372,7 +1394,6 @@ async function translateTravelerImage() {
 
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Bypass-Tunnel-Reminder': 'true' },
       body: formData,
       signal: controller.signal,
     });
@@ -1415,9 +1436,18 @@ async function translateTravelerImage() {
     if (controller.signal.aborted) {
       failure = 'Translation timed out. Check that Kaggle is running and retry.';
     } else if (error instanceof TypeError) {
-      failure = updateTunnelLink('translation-tunnel-link', endpoint)
-        ? 'Cannot reach the backend. Open the link below. If prompted, enter the IP shown on that page and click Continue. Then retry Quick Translation.'
-        : 'Cannot reach the backend. Check the API Base URL in Settings.';
+      const diagnosis = await checkTranslationRoute(endpoint);
+      if (travelerTranslationController !== controller) return;
+      if (diagnosis === 'upload') {
+        failure = 'The server received a test form, but the photo request failed. Try a smaller JPEG. [UPLOAD]';
+      } else if (diagnosis === 'route') {
+        failure = 'Translation route missing. Check the Kaggle notebook version. [404]';
+      } else {
+        const tunnel = updateTunnelLink('translation-tunnel-link', endpoint);
+        failure = tunnel
+          ? 'Cannot reach the translation route from this browser. Check the tunnel on the same network. [' + diagnosis + ']'
+          : 'Cannot reach the backend. Check the API Base URL in Settings. [' + diagnosis + ']';
+      }
     } else {
       failure = error.message || 'Translation failed. Please retry.';
     }
@@ -1458,10 +1488,6 @@ async function analyzeTravelerImage() {
 
     const response = await fetch(getTravelerAnalyzeUrl(), {
       method: 'POST',
-      // localtunnel sometimes shows a landing page; send this header to bypass the reminder
-      headers: {
-        'Bypass-Tunnel-Reminder': 'true'
-      },
       body: formData,
     });
 
@@ -1857,14 +1883,16 @@ function captureCameraFrame() {
   if (!video.videoWidth) return; 
 
   const canvas = document.createElement('canvas');
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
+  const scale = Math.min(1, TRAVELER_IMAGE_MAX_DIMENSION / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
   const ctx = canvas.getContext('2d');
   
   // Draw current video frame to canvas
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
   
   canvas.toBlob(blob => {
+    if (!blob) return;
     stopLiveCamera();
     
     // Switch to static image preview
@@ -2080,7 +2108,7 @@ async function expandTravelerImage() {
     if (code) form.append('barcode', code);
     form.append('initial_analysis', context.explanation.slice(0, 2000));
     const response = await fetch(getTravelerExpandUrl(), {
-      method: 'POST', headers: { 'Bypass-Tunnel-Reminder': 'true' },
+      method: 'POST',
       body: form, signal: controller.signal,
     });
     if (response.status === 404) {

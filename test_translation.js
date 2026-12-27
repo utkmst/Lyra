@@ -85,3 +85,23 @@ test('Xplore formats product facts as text and validates GTIN digits', () => {
   for (const code of ['038000293221', '0038000293221', '3017620422003']) assert.ok(ctx.validBarcode(code));
   for (const code of ['038000293222', '00000000', 'hello']) assert.ok(!ctx.validBarcode(code));
 });
+
+test('mobile diagnosis uses a plain multipart request with no photo or custom headers', async () => {
+  const ctx = vm.createContext({FormData, AbortController, setTimeout, clearTimeout});
+  vm.runInContext(section('async function checkTranslationRoute', 'async function translateTravelerImage'), ctx);
+  const url = 'https://test-123.loca.lt/traveler/translation';
+  let request;
+  ctx.fetch = async (endpoint, options) => {
+    request = {endpoint, ...options};
+    return Response.json({detail:[{loc:['body','image']}]}, {status:422});
+  };
+  assert.equal(await ctx.checkTranslationRoute(url), 'upload');
+  assert.equal(request.endpoint, url);
+  assert.equal(request.method, 'POST');
+  assert.equal(request.headers, undefined);
+  assert.deepEqual([...request.body.keys()], ['target_language']);
+  for (const [status, code] of [[404, 'route'], [511, 'HTTP 511'], [403, 'HTTP 403']]) {
+    ctx.fetch = async () => new Response('', {status});
+    assert.equal(await ctx.checkTranslationRoute(url), code);
+  }
+});
