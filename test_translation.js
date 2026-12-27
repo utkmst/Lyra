@@ -124,3 +124,44 @@ test('photo requests preserve binary content, language and barcode, and identify
   };
   await assert.rejects(ctx.sendXplorePhoto('/traveler/expand', form), /422.*image/);
 });
+
+test('Quick Translation recovers from a dropped upload without changing the image', async () => {
+  const ctx = vm.createContext({FormData, Response, AbortController, setTimeout, clearTimeout, TypeError,
+    document: {getElementById: () => null}});
+  vm.runInContext(section('async function checkTranslationRoute', 'async function translateTravelerImage'), ctx);
+  const form = new FormData();
+  form.append('image', new Blob(['label'], {type:'image/jpeg'}), 'photo.jpg');
+  form.append('target_language', 'Turkish');
+  form.append('mode', 'product');
+  const endpoint = '/traveler/translation';
+  const calls = [];
+  ctx.fetch = async (url, opts) => {
+    calls.push(url);
+    if (url.endsWith('source=photo')) throw new TypeError('Load failed');
+    if (url.endsWith('probe=no-photo')) {
+      assert.equal(opts.body.has('image'), false);
+      return Response.json({detail:[{loc:['body','image']}]}, {status:422});
+    }
+    assert.equal(opts.body, form);
+    assert.equal(opts.headers, undefined);
+    assert.equal(await opts.body.get('image').text(), 'label');
+    return Response.json({translation:'İçme suyu'});
+  };
+  const send = () => ctx.sendQuickTranslation(endpoint, form, new AbortController().signal);
+  assert.equal((await (await send()).json()).translation, 'İçme suyu');
+  assert.deepEqual(calls, ['source=photo','probe=no-photo','source=photo-retry'].map(q => endpoint + '?' + q));
+  const original = ctx.fetch;
+  ctx.fetch = (url, options) => {
+    if (url.endsWith('photo-retry')) throw new TypeError('Load failed');
+    return original(url, options);
+  };
+  await assert.rejects(send(), /PHOTO-RETRY/);
+  let count = 0;
+  ctx.fetch = async () => { count++; return new Response('', {status:511}); };
+  assert.equal((await send()).status, 511);
+  assert.equal(count, 1);
+  const controller = new AbortController();
+  ctx.fetch = async () => { count++; controller.abort(); throw new TypeError('aborted'); };
+  await assert.rejects(ctx.sendQuickTranslation(endpoint, form, controller.signal));
+  assert.equal(count, 2);
+});

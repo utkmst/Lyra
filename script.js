@@ -1347,9 +1347,12 @@ function setTravelerTranslationLoading(isLoading, failure) {
 
 // Keep photo uploads as ordinary multipart POSTs. Custom headers trigger a
 // separate cross-origin OPTIONS request, which a tunnel may reject.
-async function checkTranslationRoute(endpoint) {
+async function checkTranslationRoute(endpoint, parentSignal) {
+  if (parentSignal?.aborted) return 'CANCELLED';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const cancel = () => controller.abort();
+  parentSignal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, 8000);
   try {
     // FastAPI rejects this before invoking Gemini. Never resend the user's photo.
     const form = new FormData();
@@ -1365,6 +1368,7 @@ async function checkTranslationRoute(endpoint) {
     return controller.signal.aborted ? 'TIMEOUT' : 'NETWORK';
   } finally {
     clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -1386,6 +1390,34 @@ async function sendXplorePhoto(endpoint, form, signal) {
     throw new Error('Photo form rejected [422]' + (fields.length ? ' — ' + fields.join(', ') : ''));
   }
   return response;
+}
+
+// Only Quick Translation retries. Keep the original label resolution for OCR.
+// A network failure can occur after delivery, so bound recovery to one attempt.
+async function sendQuickTranslation(endpoint, form, signal) {
+  try {
+    return await sendXplorePhoto(endpoint, form, signal);
+  } catch (error) {
+    if (signal.aborted || !(error instanceof TypeError)) throw error;
+    const diagnosis = await checkTranslationRoute(endpoint, signal);
+    if (signal.aborted) throw signal.reason;
+    if (diagnosis === 'route') throw new Error('Translation route missing. Check the Kaggle notebook version. [404]');
+    if (diagnosis !== 'upload') {
+      updateTunnelLink('translation-tunnel-link', endpoint);
+      throw new Error('Cannot reach the translation route from this browser. [' + diagnosis + ']');
+    }
+    const label = document.getElementById('traveler-translation');
+    if (label) label.textContent = 'Retrying Quick Translation…';
+    try {
+      // Let the browser serialize the file instead of reusing the buffered body.
+      return await fetch(endpoint + '?source=photo-retry', {
+        method: 'POST', body: form, signal,
+      });
+    } catch (retryError) {
+      if (signal.aborted) throw retryError;
+      throw new Error('No response to either photo request. The test form reached Kaggle. [PHOTO-RETRY]');
+    }
+  }
 }
 
 async function translateTravelerImage() {
@@ -1412,7 +1444,12 @@ async function translateTravelerImage() {
     formData.append('target_language', language);
     formData.append('mode', mode);
 
-    const response = await sendXplorePhoto(endpoint, formData, controller.signal);
+    const response = await sendQuickTranslation(endpoint, formData, controller.signal);
+    if (response.status === 511) {
+      updateTunnelLink('translation-tunnel-link', endpoint);
+      throw new Error('LocalTunnel requires verification in this browser. [511]');
+    }
+    if (response.status === 422) throw new Error('Kaggle rejected the retry form. [422]');
     if (response.status === 404) {
       throw new Error('Translation route missing (404). Check the API Base URL and run the Xplore notebook.');
     }
@@ -1451,19 +1488,8 @@ async function translateTravelerImage() {
     if (travelerTranslationController !== controller) return;
     if (controller.signal.aborted) {
       failure = 'Translation timed out. Check that Kaggle is running and retry.';
-    } else if (error instanceof TypeError) {
-      const diagnosis = await checkTranslationRoute(endpoint);
-      if (travelerTranslationController !== controller) return;
-      if (diagnosis === 'upload') {
-        failure = 'The server received a test form, but the photo request failed. Try a smaller JPEG. [UPLOAD]';
-      } else if (diagnosis === 'route') {
-        failure = 'Translation route missing. Check the Kaggle notebook version. [404]';
-      } else {
-        const tunnel = updateTunnelLink('translation-tunnel-link', endpoint);
-        failure = tunnel
-          ? 'Cannot reach the translation route from this browser. Check the tunnel on the same network. [' + diagnosis + ']'
-          : 'Cannot reach the backend. Check the API Base URL in Settings. [' + diagnosis + ']';
-      }
+    } else if (error instanceof TypeError || error instanceof SyntaxError) {
+      failure = 'Could not read the translation response. [RESPONSE]';
     } else {
       failure = error.message || 'Translation failed. Please retry.';
     }
